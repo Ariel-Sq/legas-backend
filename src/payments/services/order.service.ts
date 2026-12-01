@@ -315,10 +315,10 @@ export class OrderService {
   async updateOrderPayment(
     order: Order,
     paymentData: PaymentData,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const orderStatus = this.mapPaymentStatusToOrderStatus(paymentData.status);
 
-    await this.dataSource.transaction(async (manager) => {
+    return this.dataSource.transaction(async (manager) => {
       const detailRepo = manager.getRepository(OrderPaymentDetail);
       const orderRepo = manager.getRepository(Order);
 
@@ -330,7 +330,7 @@ export class OrderService {
         this.logger.log(
           `Webhook for tx ${paymentData.id} already processed — skipping`,
         );
-        return;
+        return false;
       }
       await detailRepo.insert({
         orderId: order.id,
@@ -370,12 +370,13 @@ export class OrderService {
             `stock was already restored. Manual review needed: refund via the MP panel ` +
             `or re-confirm the order and adjust stock.`,
         );
-        return;
+        return true;
       }
 
       if (canUpdate && orderStatus) {
         await orderRepo.update(order.id, { status: orderStatus });
       }
+      return true;
     });
   }
 

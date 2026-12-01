@@ -1045,8 +1045,21 @@ export class PaymentsService {
         await this.compensateFailedCheckout(order.id, 'cancelled');
       }
 
-      // Idempotent: same transactionId is a no-op.
-      await this.orderService.updateOrderPayment(order, paymentData);
+      // Idempotent: same transactionId is a no-op. The boolean tells us
+      // whether this notification is the one that actually applied the
+      // payment — only then do we send emails. Without this, the sync
+      // /card/pay call and the success-page verification (or the MP webhook)
+      // each sent the customer and shop a copy.
+      const applied = await this.orderService.updateOrderPayment(
+        order,
+        paymentData,
+      );
+      if (!applied) {
+        this.logger.log(
+          `Payment ${paymentId} already applied — skipping notifications`,
+        );
+        return;
+      }
 
       switch (paymentData.status) {
         case 'approved': {
