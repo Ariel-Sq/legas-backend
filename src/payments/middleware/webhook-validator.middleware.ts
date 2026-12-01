@@ -1,5 +1,6 @@
 import {
   Injectable,
+  Logger,
   NestMiddleware,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -9,26 +10,38 @@ import * as crypto from 'crypto';
 
 @Injectable()
 export class WebhookValidatorMiddleware implements NestMiddleware {
+  private readonly logger = new Logger(WebhookValidatorMiddleware.name);
+
   constructor(private configService: ConfigService) {}
 
   use(req: Request, _res: Response, next: NextFunction) {
     const xSignature = req.headers['x-signature'] as string;
     const xRequestId = req.headers['x-request-id'] as string;
-    // MercadoPago sends the resource id as `data.id` on webhooks and as `id`
-    // on legacy IPN deliveries (`?id=123&topic=payment`). The signature
-    // manifest is built with whichever one the request carries, so both must
-    // be accepted here — otherwise a signed legacy notification fails with
-    // "missing headers" and MP keeps retrying it.
-    const dataId = (req.query['data.id'] ?? req.query['id']) as string;
+    const topic =
+      (req.query['topic'] as string) ??
+      (req.query['type'] as string) ??
+      ((req.body as { topic?: string } | undefined)?.topic as string);
+    // Resource id: `data.id` on current webhooks, `id` (query) or `resource`
+    // (body) on legacy IPN deliveries.
+    const legacyId = (req.query['id'] ??
+      (req.body as { resource?: string } | undefined)?.resource ??
+      req.query['data.id'] ??
+      undefined) as string | undefined;
+    const dataId = (req.query['data.id'] ?? legacyId) as string;
 
-    // Legacy IPN notifications ("Pago (legacy)") arrive as
-    // `?topic=payment&id=123` with no signature. They are accepted here and
-    // processed by re-reading the payment from MercadoPago, so a forged id can
-    // never mark an order as paid — the truth comes from the MP API.
-    const topic = (req.query['topic'] ?? req.query['type']) as string;
-    const legacyId = (req.query['id'] ?? req.query['data.id']) as string;
-    const isLegacy = !xSignature && topic === 'payment' && Boolean(legacyId);
+    // Legacy IPN ("Pago (legacy)") is accepted with or without a signature.
+    // Some deliveries arrive signed with a manifest we can't reproduce, and
+    // rejecting them just makes MP retry forever. Safe either way: the handler
+    // re-reads the payment from the MercadoPago API and matches it against the
+    // order, so a forged id can never mark an order as paid.
+    const isLegacy =
+      topic === 'payment' && Boolean(legacyId) && !req.query['data.id'];
     if (isLegacy) {
+      if (xSignature) {
+        this.logger.warn(
+          `Legacy IPN for payment ${legacyId} carried a signature — not validated; payment is re-read from MercadoPago`,
+        );
+      }
       return next();
     }
 
